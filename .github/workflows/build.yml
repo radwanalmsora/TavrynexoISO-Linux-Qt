@@ -1,1 +1,84 @@
+name: Build Tavrynexo ISO (Linux)
 
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  APP_ID: io.github.radwanalmsora.TavrynexoISO
+
+jobs:
+  # Fast native build: compiles the Qt app, runs the engine tests, validates desktop + AppStream files
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ qt6-base-dev qt6-l10n-tools libgl1-mesa-dev \
+                                  appstream desktop-file-utils
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Engine tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Start the app headless (smoke test)
+        run: QT_QPA_PLATFORM=offscreen ./build/tavrynexo-iso --smoke-test
+
+      - name: Validate desktop file and AppStream metadata
+        run: |
+          desktop-file-validate data/${APP_ID}.desktop
+          appstreamcli validate --no-net data/${APP_ID}.metainfo.xml
+
+  # Flatpak bundle (the same recipe Flathub uses)
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          # Ubuntu 24.04 runners restrict unprivileged user namespaces, which flatpak-builder needs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build Flatpak
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
+            --repo=repo build-dir packaging/flatpak/${APP_ID}.yml
+
+      - name: Create bundle
+        run: flatpak build-bundle repo TavrynexoISO.flatpak ${APP_ID}
+
+      - name: Upload Flatpak bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: TavrynexoISO-flatpak
+          path: TavrynexoISO.flatpak
+          if-no-files-found: error
+
+      # Same linter Flathub runs on submissions (informational here)
+      - name: Flathub lint (informational)
+        continue-on-error: true
+        run: |
+          flatpak install --user -y flathub org.flatpak.Builder
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream data/${APP_ID}.metainfo.xml
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo
+
+      - name: Attach to GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: TavrynexoISO.flatpak
