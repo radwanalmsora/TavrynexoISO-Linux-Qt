@@ -1,0 +1,6 @@
+build/
+build-dir/
+repo/
+.flatpak-builder/
+*.flatpak
+*.tvx-tmp
